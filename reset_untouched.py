@@ -45,40 +45,59 @@ import tempfile
 import urllib.parse
 
 
-def run_cli(cli, library, steps):
-    """Run `steps` ({"command", "params"}) in one headless session; yield each reply line."""
+def run_cli(cli, library, steps, on_failure=""):
+    """Run `steps` ({"command", "params"}) in one headless session; return every reply.
+
+    Stops the script when lightcraft-cli fails, after printing `on_failure`.
+    """
     with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as f:
         for step in steps:
             f.write(json.dumps(step) + "\n")
         script = f.name
+    # (errors go to a file: a pipe that nobody reads while the CLI writes could block both programs)
+    errors = tempfile.TemporaryFile("w+", encoding="utf-8")
     try:
         proc = subprocess.Popen(
             [cli, "run", "--library", library, "--script", script],
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=errors,
             text=True,
             encoding="utf-8",
         )
-        for line in proc.stdout:
-            if line.startswith("{"):
-                yield json.loads(line)
-        err = proc.stderr.read()
+        replies = [json.loads(line) for line in proc.stdout if line.startswith("{")]
         if proc.wait() != 0:
-            sys.exit(f"lightcraft-cli failed: {err.strip()}")
+            errors.seek(0)
+            failed = [r for r in replies if not r.get("ok")]
+            why = failed[0].get("error") if failed else errors.read().strip()
+            if on_failure:
+                print(on_failure, file=sys.stderr)
+            sys.exit(f"lightcraft-cli failed: {why}")
+        return replies
     finally:
+        errors.close()
         os.unlink(script)
 
 
-def untouched_from_catalog(path):
-    """{photo key: file name} for every image whose develop settings Lightroom marks untouched."""
+def open_catalog(path):
     uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro&immutable=1"
-    db = sqlite3.connect(uri, uri=True)
+    return sqlite3.connect(uri, uri=True)
+
+
+# A catalog can hold several develop records for one photo, some marked untouched and some
+# not. LightCraft's import reads the table in storage (rowid) order and keeps the last record
+# of each photo, so that record alone says whether the photo it imported was untouched.
+IMPORTED_RECORD = """d.rowid = (SELECT max(rowid) FROM Adobe_imageDevelopSettings WHERE image = d.image)"""
+
+
+def untouched_from_catalog(path):
+    """{photo key: file name} for every image whose imported develop record Lightroom marks untouched."""
+    db = open_catalog(path)
     rows = db.execute(
-        """SELECT i.id_global, f.idx_filename
-           FROM Adobe_images i
-           JOIN Adobe_imageDevelopSettings d ON d.image = i.id_local
-           LEFT JOIN AgLibraryFile f ON f.id_local = i.rootFile
-           WHERE d.hasDevelopAdjustmentsEx = -1"""
+        f"""SELECT i.id_global, f.idx_filename
+            FROM Adobe_images i
+            JOIN Adobe_imageDevelopSettings d ON d.image = i.id_local
+            LEFT JOIN AgLibraryFile f ON f.id_local = i.rootFile
+            WHERE d.hasDevelopAdjustmentsEx = -1 AND {IMPORTED_RECORD}"""
     ).fetchall()
     db.close()
     return {uuid: name or "" for uuid, name in rows if uuid}
@@ -93,10 +112,10 @@ def load_index(library):
         sys.exit(f"no Lightroom import index at {path}: is --library the LightCraft library the catalog was imported into?")
 
 
-def back_up_journal(library):
+def back_up_journal(library, kind="before-reset"):
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     lib = os.path.abspath(library).rstrip(os.sep)
-    dest = f"{lib}.before-reset-{stamp}"
+    dest = f"{lib}.{kind}-{stamp}"
     os.makedirs(dest)
     for name in ("catalog.snap", "catalog.log"):
         src = os.path.join(lib, name)
@@ -115,6 +134,8 @@ def main():
     ap.add_argument("--include-edited-in-lightcraft", action="store_true", help="also reset photos edited in LightCraft after the import (their edits are lost)")
     ap.add_argument("--import-time", metavar="TIME", help="when the catalog was imported, as the script prints it (e.g. 2026-12-03T06:47:31); found on its own when omitted")
     args = ap.parse_args()
+    if args.batch < 1:
+        ap.error("--batch must be at least 1")
 
     untouched = untouched_from_catalog(args.catalog)
     index = load_index(args.library)
@@ -132,15 +153,13 @@ def main():
     # library, which candidates count as edited, and each photo's times and history.
     all_ids = sorted({int(v) for v in index.values()})
     ids = sorted(candidates)
-    replies = list(
-        run_cli(
-            args.cli,
-            args.library,
-            [
-                {"command": "catalog.query", "params": {"filter": {"only": all_ids}, "limit": len(all_ids)}},
-                {"command": "catalog.query", "params": {"filter": {"only": ids, "edited": True}, "limit": len(ids)}},
-            ],
-        )
+    replies = run_cli(
+        args.cli,
+        args.library,
+        [
+            {"command": "catalog.query", "params": {"filter": {"only": all_ids}, "limit": len(all_ids)}},
+            {"command": "catalog.query", "params": {"filter": {"only": ids, "edited": True}, "limit": len(ids)}},
+        ],
     )
     in_library = [p["id"] for p in replies[0]["result"]["photos"]]
     edited_ids = [p["id"] for p in replies[1]["result"]["photos"]]
@@ -150,8 +169,7 @@ def main():
     print(f"  counted as edited: {len(edited_ids)}")
 
     inspect = [{"command": "photo.inspect", "params": {"id": i}} for i in in_library]
-    # (a list: the CLI must have exited, releasing the library, before the next pass)
-    photos = {i: reply["result"] for i, reply in zip(in_library, list(run_cli(args.cli, args.library, inspect)))}
+    photos = {i: reply["result"] for i, reply in zip(in_library, run_cli(args.cli, args.library, inspect))}
 
     # When the catalog was imported: the catalog import stamps every photo it adds with that moment
     # (`imported`) and every photo it maps settings onto with the same moment (`edited`); a plain
@@ -210,8 +228,12 @@ def main():
         batch = to_reset[i : i + args.batch]
         steps.append({"command": "library.select", "params": {"ids": batch}})
         steps.append({"command": "develop.reset", "params": {"ids": batch}})
-    for _ in run_cli(args.cli, args.library, steps):
-        pass
+    run_cli(
+        args.cli,
+        args.library,
+        steps,
+        on_failure=f"the reset stopped partway: some photos may already be reset. To undo, quit LightCraft and copy catalog.snap and catalog.log from {backup} back into the library.",
+    )
     print(f"done: {len(to_reset)} photos reset.")
     print(f"to undo, quit LightCraft and copy catalog.snap and catalog.log from {backup} back into the library.")
 

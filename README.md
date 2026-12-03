@@ -27,7 +27,9 @@ In short, it finds every photo that Lightroom marked as untouched and that you h
 LightCraft since the import, and runs LightCraft's **Reset Edits** on it. Step by step:
 
 1. **It reads your Lightroom catalog.** It opens the `.lrcat` file **read-only** and lists every
-   photo Lightroom marks as untouched. Nothing in the catalog is changed.
+   photo Lightroom marks as untouched. Nothing in the catalog is changed. A catalog can hold
+   several develop records for one photo, and they can disagree. LightCraft's import used the
+   last one, so the script decides by that record too.
 2. **It finds those photos in your LightCraft library.** At import, LightCraft saved a map from
    each Lightroom photo to its LightCraft photo (`Interop/lightroom-index.json` in the library).
    The script uses that map, so it matches photos by Lightroom's own photo IDs, not by guessing
@@ -51,6 +53,38 @@ The script doesn't change any files itself. It works through `lightcraft-cli`, L
 command-line tool, so every change goes through LightCraft's engine and its library journal, just
 as if you'd chosen Reset Edits in the app. It doesn't compare individual settings: whatever
 Lightroom marks untouched and you haven't changed in LightCraft since is reset.
+
+## If you ran the first version
+
+The first published version of `reset_untouched.py` (commit `279d915`) had a bug. When a photo had
+several develop records in the catalog, it treated the photo as untouched if *any* record said so,
+even though LightCraft had imported the last record, which held real Lightroom edits. Such photos
+were reset and lost their imported Lightroom settings. In the catalog this was tested with, that
+was 21 of about 40,000 photos. All other photos were handled correctly.
+
+`repair_mixed_records.py` puts those photos' settings back from the backup the reset made:
+
+```
+python3 repair_mixed_records.py \
+  --cli path/to/lightcraft-cli \
+  --library "/path/to/your/LightCraft Library" \
+  --catalog "/path/to/Lightroom Catalog.lrcat" \
+  --backup "/path/to/your/LightCraft Library.before-reset-<date>"
+```
+
+It takes the same `--cli`, `--library` and `--catalog` as the reset, plus `--backup`: the
+`<library>.before-reset-<date>` folder the reset printed. If you ran the reset more than once, use
+the first one's backup. The repair only reads the backup, from a temporary copy.
+
+It restores only photos that:
+
+- have several develop records, where the one LightCraft imported isn't marked untouched
+- were reset by the script and haven't been changed since (their history is exactly "Reset")
+- have the same file name in the backup and no history there yet
+
+Without `--apply` it only reports. With `--apply` it backs up the journal again, to
+`<library>.before-repair-<date>`, restores the photos with LightCraft's own Apply Settings command,
+and then checks each one against the backup.
 
 ## Requirements
 
