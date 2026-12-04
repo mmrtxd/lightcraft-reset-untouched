@@ -8,6 +8,10 @@ edit. This script finds those photos and runs LightCraft's own "Reset Edits"
 (`develop.reset`) on them with `lightcraft-cli run --library`, headless, so every
 change goes through the engine and the library journal.
 
+Lightroom doesn't count a crop as a develop adjustment, so a photo it marks untouched can
+still be cropped. Reset Edits also resets the crop, so the script puts back the crop each
+photo had before the reset (and only the crop), as its own step, "Restore Lightroom crop".
+
 Photos are matched through the library's Interop/lightroom-index.json, the map
 LightCraft writes at import from each Lightroom photo's id to its LightCraft photo.
 
@@ -112,6 +116,31 @@ def load_index(library):
         sys.exit(f"no Lightroom import index at {path}: is --library the LightCraft library the catalog was imported into?")
 
 
+CROP_LABEL = "Restore Lightroom crop"
+FULL_FRAME = {"rect": {"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0}, "angle": 0.0}
+
+
+def crop_geometry(develop):
+    """The photo's crop (edges and angle) from its develop settings JSON, as `photo.inspect` gives them."""
+    return ((develop or {}).get("crop") or {}).get("geometry") or FULL_FRAME
+
+
+def is_cropped(develop):
+    g = crop_geometry(develop)
+    r = g.get("rect", {})
+    edges = (r.get("x0", 0.0), r.get("y0", 0.0), r.get("x1", 1.0), r.get("y1", 1.0))
+    return any(abs(a - b) > 1e-6 for a, b in zip(edges, (0.0, 0.0, 1.0, 1.0))) or abs(g.get("angle", 0.0)) > 1e-6
+
+
+def restore_crop_steps(crops):
+    """Commands that give each photo ({id: geometry}) back its crop, one Develop step each."""
+    steps = []
+    for i, geometry in crops.items():
+        steps.append({"command": "library.select", "params": {"ids": [i]}})
+        steps.append({"command": "develop.merge", "params": {"settings": {"crop": {"geometry": geometry}}, "label": CROP_LABEL}})
+    return steps
+
+
 def back_up_journal(library, kind="before-reset"):
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     lib = os.path.abspath(library).rstrip(os.sep)
@@ -212,7 +241,8 @@ def main():
     print(f"    skipped, edited in LightCraft since the import (history): {edited_here}")
     print(f"    skipped, changed after the catalog import (edit time): {edited_later}")
     print(f"    skipped, file name doesn't match the catalog: {name_mismatch}")
-    print(f"  to reset: {len(to_reset)}")
+    crops = {i: crop_geometry(photos[i].get("develop")) for i in to_reset if is_cropped(photos[i].get("develop"))}
+    print(f"  to reset: {len(to_reset)} (of them cropped, crop kept: {len(crops)})")
 
     if not args.apply:
         print("dry run: nothing changed. Run again with --apply to reset them.")
@@ -228,13 +258,18 @@ def main():
         batch = to_reset[i : i + args.batch]
         steps.append({"command": "library.select", "params": {"ids": batch}})
         steps.append({"command": "develop.reset", "params": {"ids": batch}})
+    steps += restore_crop_steps(crops)
     run_cli(
         args.cli,
         args.library,
         steps,
         on_failure=f"the reset stopped partway: some photos may already be reset. To undo, quit LightCraft and copy catalog.snap and catalog.log from {backup} back into the library.",
     )
-    print(f"done: {len(to_reset)} photos reset.")
+    after = {r["result"]["id"]: r["result"] for r in run_cli(args.cli, args.library, [{"command": "photo.inspect", "params": {"id": i}} for i in crops])}
+    kept = sum(1 for i, g in crops.items() if crop_geometry(after[i].get("develop")) == g)
+    print(f"done: {len(to_reset)} photos reset; {kept} of {len(crops)} cropped photos have their crop back.")
+    if kept != len(crops):
+        print(f"crop differs on LightCraft ids: {[i for i, g in crops.items() if crop_geometry(after[i].get('develop')) != g][:20]}", file=sys.stderr)
     print(f"to undo, quit LightCraft and copy catalog.snap and catalog.log from {backup} back into the library.")
 
 

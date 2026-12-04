@@ -18,7 +18,7 @@ In a library imported that way:
   embedded preview. On a library of about 40,000 photos this took days.
 
 A LightCraft fix that reads the mark at import is in
-[storytold/lightcraft#4729](https://github.com/storytold/lightcraft/pull/4729). It changes future
+[storytold/lightcraft#5062](https://github.com/storytold/lightcraft/pull/5062). It changes future
 imports only. This script corrects photos that are already in your library.
 
 ## What the script does
@@ -48,6 +48,10 @@ LightCraft since the import, and runs LightCraft's **Reset Edits** on it. Step b
 5. **With `--apply`, it resets the remaining photos.** First it backs up the library's journal
    (see [Undo](#undo)). Then it runs LightCraft's own Reset Edits on the photos, and each one
    returns to the look a plain import gives it.
+6. **It puts crops back.** Lightroom doesn't count a crop as a develop adjustment, so a cropped
+   photo can still be marked untouched. Reset Edits resets the crop too, so the script gives each
+   photo that was cropped before the reset its crop back, and only its crop, as a separate
+   "Restore Lightroom crop" step. It then checks each crop against the one the photo had.
 
 The script doesn't change any files itself. It works through `lightcraft-cli`, LightCraft's
 command-line tool, so every change goes through LightCraft's engine and its library journal, just
@@ -85,6 +89,33 @@ It restores only photos that:
 Without `--apply` it only reports. With `--apply` it backs up the journal again, to
 `<library>.before-repair-<date>`, restores the photos with LightCraft's own Apply Settings command,
 and then checks each one against the backup.
+
+## If you ran it before crops were kept
+
+Versions up to commit `bad0199` reset cropped photos that Lightroom marks untouched along with
+everything else, so those photos lost their crop. In the catalog this was tested with, that was
+128 of about 40,000 photos.
+
+`repair_crops.py` puts the crops back from the backup the reset made. It takes the same arguments
+as `repair_mixed_records.py`:
+
+```
+python3 repair_crops.py \
+  --cli path/to/lightcraft-cli \
+  --library "/path/to/your/LightCraft Library" \
+  --catalog "/path/to/Lightroom Catalog.lrcat" \
+  --backup "/path/to/your/LightCraft Library.before-reset-<date>"
+```
+
+It restores only the crop of photos that:
+
+- Lightroom marks untouched
+- were reset by the script and haven't been changed since (their history is exactly "Reset")
+- have the same file name in the backup, no history there yet, and a crop there
+
+Without `--apply` it only reports. With `--apply` it backs up the journal again, to
+`<library>.before-crop-repair-<date>`, restores the crops, and then checks each one against the
+backup. The two repairs touch different photos, so their order doesn't matter.
 
 ## Requirements
 
