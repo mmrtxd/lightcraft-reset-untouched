@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 the lightcraft-reset-untouched contributors
 """Reset photos that Lightroom marked untouched back to their import look in LightCraft.
 
 Lightroom marks a photo whose develop settings are only its defaults with

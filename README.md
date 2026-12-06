@@ -213,8 +213,10 @@ To be extra safe, try it on a copy of your library first.
 
 ## Licence
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
-at your option, the same as LightCraft.
+Copyright (C) 2026 the lightcraft-reset-untouched contributors.
+
+Licensed under the [GNU General Public License, version 3](LICENSE) or (at your option) any later
+version. Versions published before this change were also available under MIT or Apache-2.0.
 
 ## Not affiliated
 
