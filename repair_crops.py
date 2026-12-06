@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 the lightcraft-reset-untouched contributors
 """Give back the crop that reset_untouched.py took from photos Lightroom marks untouched.
 
 Lightroom doesn't count a crop as a develop adjustment, so a cropped photo can be marked

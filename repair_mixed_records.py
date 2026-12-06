@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 the lightcraft-reset-untouched contributors
 """Undo the first reset_untouched.py's mistake on photos with several develop records.
 
 A Lightroom catalog can hold several develop records for one photo, one marked untouched and
